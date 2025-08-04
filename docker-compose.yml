@@ -1,0 +1,107 @@
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    hostname: zookeeper
+    container_name: pedido-zookeeper
+    ports:
+      - "2184:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - pedido-network
+
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    hostname: kafka
+    container_name: pedido-kafka
+    depends_on:
+      zookeeper:
+        condition: service_started
+    ports:
+      - "9095:9092"
+      - "9104:9101"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9095
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_DELETE_TOPIC_ENABLE: 'true'
+    networks:
+      - pedido-network
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list"]
+      start_period: 60s
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  postgres:
+    image: postgres:14-alpine
+    hostname: postgres
+    container_name: pedido-postgres
+    ports:
+      - "5434:5432"
+    environment:
+      POSTGRES_DB: pedido_db
+      POSTGRES_USER: pedido_user
+      POSTGRES_PASSWORD: pedido_pass
+    volumes:
+      - pedido_postgres_data:/var/lib/postgresql/data
+    networks:
+      - pedido-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pedido_user -d pedido_db"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  pedido-service:
+    build: .
+    hostname: pedido-service
+    container_name: pedido-service
+    depends_on:
+      kafka:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8084:8084"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/pedido_db
+      SPRING_DATASOURCE_USERNAME: pedido_user
+      SPRING_DATASOURCE_PASSWORD: pedido_pass
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SERVICES_ESTOQUE_URL: http://estoque-service:8082
+      SERVICES_PAGAMENTO_URL: http://pagamento-service:8085
+    networks:
+      - pedido-network
+    restart: unless-stopped
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    hostname: kafka-ui
+    container_name: pedido-kafka-ui
+    depends_on:
+      - kafka
+    ports:
+      - "8085:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+    networks:
+      - pedido-network
+
+volumes:
+  pedido_postgres_data:
+
+networks:
+  pedido-network:
+    driver: bridge
